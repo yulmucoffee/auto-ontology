@@ -37,8 +37,10 @@ import io
 import json
 import os
 import shlex
+import statistics
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -295,11 +297,15 @@ def cmd_gold(args: argparse.Namespace) -> None:
 
 
 def _ask_question(q: dict, target_db: str) -> dict:
-    if not q.get("before"):
-        return ask_one(q["question"], target_db)
-    conversation = str(uuid.uuid4())
-    ask_one(q["before"], target_db, conversation)
-    return ask_one(q["question"], target_db, conversation)
+    """The answer to *q*, with the seconds its own turn took as ``seconds``."""
+    conversation = None
+    if q.get("before"):
+        conversation = str(uuid.uuid4())
+        ask_one(q["before"], target_db, conversation)
+    started = time.monotonic()
+    answer = ask_one(q["question"], target_db, conversation)
+    answer["seconds"] = round(time.monotonic() - started, 2)
+    return answer
 
 
 def cmd_ask(args: argparse.Namespace) -> None:
@@ -380,12 +386,35 @@ def cmd_score(args: argparse.Namespace) -> None:
             hit[0] += r["correct"]
             hit[1] += 1
 
+    seconds = [
+        answers[r["id"]]["seconds"]
+        for r in asked
+        if answers[r["id"]].get("seconds") is not None
+    ]
+    # What a run with a stand-in model is read for: the answers are wrong by
+    # design, so the path is judged by whether every query came back and ran.
+    failed = [
+        r for r in asked if str(r.get("reason", "")).startswith(("no SQL", "SQL error"))
+    ]
+    timing = (
+        [
+            f"Time per question: median {statistics.median(seconds):.2f}s, "
+            f"mean {statistics.mean(seconds):.2f}s, "
+            f"{sum(s > 2 for s in seconds)} over 2s ({len(seconds)} timed)",
+            "",
+            f"No SQL, or SQL that failed to run: {len(failed)}/{len(asked)}",
+            "",
+        ]
+        if seconds
+        else []
+    )
     lines = [
         "# Korean-mode evaluation",
         "",
         f"**Execution accuracy: {correct}/{len(asked)}**"
         + (f" ({correct / len(asked):.0%})" if asked else ""),
         "",
+        *timing,
         "| Tag | Correct |",
         "|---|---|",
         *(f"| `{tag}` | {c}/{n} |" for tag, (c, n) in sorted(by_tag.items())),

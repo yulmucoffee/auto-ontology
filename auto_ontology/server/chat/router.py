@@ -13,8 +13,8 @@ Concurrency model
 -----------------
 Each conversation gets its own warm agent subprocess and may only have one
 in-flight stream at a time; different conversations run fully independently
-(each `WarmPool.acquire()` cold-starts a fresh subprocess if no standby is
-free, so there's no cap on how many conversations can run concurrently).
+(each `WarmPool.acquire()` cold-starts a fresh subprocess if no warm one is
+idle, so there's no cap on how many conversations can run concurrently).
 Slots are keyed by the authenticated user plus ``conversation_id``. Stateless
 calls (no ``conversation_id``, see ``ChatRequest``) get a fresh, unique key
 per request instead and so never contend with anything.
@@ -25,8 +25,8 @@ per request instead and so never contend with anything.
   same conversation) → the new request is rejected with HTTP 409.
 * If the slot is held by an **orphaned** stream (its ASGI client disconnected
   and ``client_alive`` was cleared) → the new request preempts: the orphan
-  worker is killed-and-replaced via the pool, and the new request takes the
-  standby.
+  worker is killed-and-replaced via the pool, and the new request takes a
+  warm one.
 
   **Web-app caveat:** the Next.js ``/api/chat/completions`` proxy tees the
   upstream SSE stream and keeps the FastAPI connection alive until the run
@@ -75,7 +75,6 @@ import asyncio
 import json
 import logging
 import threading
-import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Generator
@@ -155,8 +154,9 @@ _SEMANTIC_MISSING_MSG = (
 # a navigate-away → come-back-and-ask flow always finds the slot free.
 _DISCONNECT_POLL_S = 0.1
 
-# How often `_stream_slot` re-checks `slot.buffer` for new events when it
-# has caught up to the live tail. Also the SSE heartbeat cadence.
+# How long `_stream_slot` waits for a new event once it has caught up to the
+# live tail before it sends a heartbeat instead. An event that arrives sooner
+# ends the wait and is sent at once.
 _BUFFER_POLL_S = 0.25
 
 # Headers every SSE response here carries. Shared so the two endpoints cannot
@@ -224,7 +224,10 @@ class _Slot:
     # tailing it live — this is what lets a reloaded browser tab resume
     # watching a run that started before the reload.
     buffer: list[dict] = field(default_factory=list)
-    buffer_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Guards ``buffer`` and wakes the consumers waiting on its tail. Both
+    # writers go through ``_append`` and ``_finish`` so that none of them is
+    # left sleeping on an event, or on the end of the run.
+    buffer_changed: threading.Condition = field(default_factory=threading.Condition)
     # Set once the worker's event generator ends (naturally or via error),
     # i.e. once ``buffer`` is complete and no more events will ever be
     # appended.
@@ -251,6 +254,24 @@ _slot_lock = threading.Lock()
 
 def _sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
+
+
+def _append(slot: _Slot, event: dict) -> None:
+    """Add *event* to the run's log and wake whoever is tailing it."""
+    with slot.buffer_changed:
+        slot.buffer.append(event)
+        slot.buffer_changed.notify_all()
+
+
+def _finish(slot: _Slot) -> None:
+    """Mark the run's log complete and wake whoever is tailing it.
+
+    Under the same lock the events are appended under, so a consumer that
+    sees the run finished has also seen its last event.
+    """
+    with slot.buffer_changed:
+        slot.finished.set()
+        slot.buffer_changed.notify_all()
 
 
 def _try_claim_slot(new_slot: _Slot) -> _Slot | None:
@@ -461,8 +482,7 @@ def _pump(slot: _Slot) -> None:
                 # the failure paths above have something to persist.
                 slot.last_sql = str(event.get("sql") or "") or None
             persist_event(event)
-            with slot.buffer_lock:
-                slot.buffer.append(event)
+            _append(slot, event)
             if event.get("type") == "result" and not slot.cancelled.is_set():
                 try:
                     charts_event = _build_charts_event(slot, event.get("answer") or {})
@@ -470,18 +490,29 @@ def _pump(slot: _Slot) -> None:
                     logger.exception("Chart step failed")
                     charts_event = None
                 if charts_event is not None:
-                    with slot.buffer_lock:
-                        slot.buffer.append(charts_event)
+                    _append(slot, charts_event)
     except RuntimeError as exc:
         logger.exception("Agent stream failed")
         slot.worker_failed = True
         error_event = {"type": "error", "message": f"Agent stream failed: {exc}"}
         persist_event(error_event)
-        with slot.buffer_lock:
-            slot.buffer.append(error_event)
+        _append(slot, error_event)
     finally:
-        slot.finished.set()
-        _release(slot)
+        if slot.cancelled.is_set() or slot.worker_failed:
+            # The worker is killed, which can take seconds: the stream is not
+            # held open for that.
+            _finish(slot)
+            _release(slot)
+        else:
+            # Released before the stream is told the run is over, now that
+            # the stream hears of it at once: a client that asks its next
+            # question the moment it reads ``[DONE]`` must find the
+            # conversation free and the worker back in the pool, not a 409 or
+            # a cold start.
+            try:
+                _release(slot)
+            finally:
+                _finish(slot)
 
 
 def _subject_token(http_request: Request) -> str | None:
@@ -520,24 +551,33 @@ def _stream_slot(slot: _Slot) -> Generator[str, None, None]:
     reconnects — every consumer just reads the same growing buffer, so a
     client that reconnects mid-run sees every step from the beginning
     before catching up to the live tail.
+
+    Caught up, it waits to be woken by the next event rather than sleeping a
+    fixed interval: the sleep held every step, and the answer, back by up to
+    a quarter of a second.
     """
 
     index = 0
     while True:
-        with slot.buffer_lock:
+        with slot.buffer_changed:
+            if index == len(slot.buffer) and not slot.finished.is_set():
+                slot.buffer_changed.wait(_BUFFER_POLL_S)
             new_events = slot.buffer[index:]
             index = len(slot.buffer)
+            # Read with the events: checked after the lock is let go, a run
+            # that appended its last event and finished in between would end
+            # the stream one event short.
+            finished = slot.finished.is_set()
         for event in new_events:
             yield _sse(event)
         if new_events:
             continue
-        if slot.finished.is_set():
+        if finished:
             break
-        # SSE comment — keeps the connection alive against any intermediary
-        # (proxy/load balancer) that drops idle streams. Clients ignore
-        # non-"data:" lines.
+        # Nothing came for a whole wait. SSE comment — keeps the connection
+        # alive against any intermediary (proxy/load balancer) that drops idle
+        # streams. Clients ignore non-"data:" lines.
         yield ": ping\n\n"
-        time.sleep(_BUFFER_POLL_S)
 
     yield "data: [DONE]\n\n"
 
@@ -619,7 +659,7 @@ async def chat_completions(
 
     if displaced is not None:
         # Previous client was gone — replace the orphan via the pool so a
-        # fresh standby is on its way for the next request.
+        # fresh worker is on its way for the next request.
         displaced.cancelled.set()
         _release(displaced)
 

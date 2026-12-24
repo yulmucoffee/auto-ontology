@@ -103,6 +103,28 @@ API 토큰 없이 FastAPI(3001)에 바로 물을 때는 서버와 같은 `AUTH_S
 행 수가 같고 정답의 모든 열이 예측 결과의 서로 다른 열과 값이 같으면 정답입니다.
 열 이름·순서·추가 열은 따지지 않고, 1,000 이상의 숫자는 정수로, 그보다 작은 숫자는 소수 둘째 자리로 맞춰 비교합니다.
 
+## 키 없이 경로와 속도만 확인하기
+
+모델 키가 없어도 수집, 컴파일, 질문, 채점까지 실제 서버로 돌려 볼 수 있습니다.
+`local_models.py`가 모델 자리를 대신합니다. 임베딩은 글자 조각을 해시한 벡터이고,
+대화 모델은 "한 번 검색하고 첫 테이블의 행 수를 제출"하는 정해진 동작만 합니다.
+그래서 **정답률은 0이 정상**이고, 이 실행으로 보는 것은 모델을 뺀 나머지 경로가
+오류 없이 도는지와 코드 자체가 쓰는 시간입니다.
+
+```bash
+python3 -I dev_tools/korean_eval/local_models.py --port 8765 &
+# .env: DEFAULT_MODELS_ENDPOINT와 EMBED_ENDPOINT를 http://127.0.0.1:8765/v1로, EMBED_DIMENSIONS=256
+```
+
+전체 순서와 통과 기준은 [.claude/skills/verify/SKILL.md](../../.claude/skills/verify/SKILL.md)에 있습니다.
+
+| 도구 | 재는 것 |
+|---|---|
+| `bench_retrieve.py --out a.json` / `--compare a.json` | 질문 103개를 검색 한 번씩 돌린 시간, 검색당 임베딩 요청 수, 바뀐 검색 결과 |
+| `bench_filtered_search.py` | 4만 행짜리 가상 카탈로그에서 라벨별 검색이 돌려준 행 수와 재현율, 빈 검색 수 (`--plain-scan`은 인덱스 기본 동작). `--dimensions`는 쓰는 임베딩 모델의 폭으로 준다: 폭에 따라 Postgres가 고르는 실행 계획이 달라진다 |
+| `run_eval.py ask --jobs 4` 뒤 `score` | 질문당 시간과 2초 넘게 걸린 질문 수(작업 프로세스가 새로 뜨기를 기다린 질문) |
+| `server_memory.sh` | 떠 있는 서버와 작업 프로세스가 쓰는 메모리 합계(`total pss`)와 프로세스별 단독 사용량(`private`). 리눅스 전용 |
+
 ## 어려운 시험지
 
 실제 회사 DB는 컬럼 설명이 없는 경우가 많습니다. `korean_bare`는 같은 데이터에서 설명을 모두 지우고 테이블 4개를 `tb_banpum`, `tb_jikwon` 같은 로마자 이름으로 바꾼 DB입니다. 질문 53개(`questions_hard.py`)에는 줄임말, 오타, 구어체 금액, 이어 묻기, 데이터에 없는 것을 묻는 질문이 들어 있습니다.

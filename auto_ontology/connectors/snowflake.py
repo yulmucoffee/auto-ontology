@@ -14,12 +14,32 @@ from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pandas as pd
-import snowflake.connector
 from cryptography.hazmat.primitives import serialization
 
 from auto_ontology.connectors.base import SQLDatabase, StatementTimeout
 
 logger = logging.getLogger(__name__)
+
+
+class _DriverAtFirstUse:
+    """``snowflake``, imported when something first reaches into it.
+
+    Importing the connectors imports this module, and with it the driver:
+    about 350 modules and 17 MB in every process, whether or not any
+    connection is to Snowflake. Building a ``SnowflakeDatabase`` loads it, so
+    a process that has such a connection loads it while it warms up, as
+    before, and no question waits for it. The name stays on the module, so
+    the code below and whatever patches ``snowflake.connector`` through it
+    read as before.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        import snowflake.connector
+
+        return getattr(snowflake, name)
+
+
+snowflake = _DriverAtFirstUse()
 
 # 000630: "Statement reached its statement or warehouse timeout ... and was
 # canceled" -- the STATEMENT_TIMEOUT_IN_SECONDS cap firing.
@@ -203,6 +223,7 @@ class SnowflakeDatabase(SQLDatabase):
         connection_string: str,
         schemas: list[str] | None = None,
     ) -> None:
+        _ = snowflake.connector  # load the driver now: see _DriverAtFirstUse
         (
             self._connect_kwargs,
             self._warehouse,

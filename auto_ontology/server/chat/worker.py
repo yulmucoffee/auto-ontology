@@ -2,33 +2,41 @@
 # All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Long-lived prewarmed agent subprocess + a single-slot warm pool.
+"""Long-lived prewarmed agent subprocesses + the warm pool that keeps them.
 
 The agent pipeline is sync Python that spends most of its time inside
 C-level calls (psycopg, httpx, embedding clients). We can't interrupt
 those from another Python thread, so cancellation has to go through the
 OS via process kill — same constraint as before.
 
-What's new vs. spawn-per-request: we keep **one** subprocess alive
-between requests. It imports the agent and builds the
-retriever/connector singletons once, then loops on an input queue:
-``("ask", question)`` → stream agent events on the output queue → idle
-again. The cold-start cost is paid at server boot and at each cancel
-(when we kill+respawn), not per request.
+What's new vs. spawn-per-request: we keep subprocesses alive between
+requests. Each imports the agent and builds the retriever/connector
+singletons once, then loops on an input queue: ``("ask", question)`` →
+stream agent events on the output queue → idle again. The cold-start cost
+is paid at server boot and at each cancel (when we kill+respawn), not per
+request.
 
-The router (see ``router.py``) now allows one in-flight stream *per
+The router (see ``router.py``) allows one in-flight stream *per
 conversation* rather than one globally, so any number of conversations may
-run concurrently. This pool still only keeps a single warm standby: the
-first conversation to ask finds it prewarmed, and any additional concurrent
-conversations simply pay a cold start (``acquire()`` spawns a fresh
-subprocess on demand) — there is no cap on how many can run at once, just
-no more than one pre-warmed spare at a time.
+run concurrently. The pool keeps ``CHAT_WARM_WORKERS`` of them warm (see
+``warm_worker_count`` for the default): that many questions asked at once
+each find a prewarmed worker, and any beyond that pay a cold start
+(``acquire()`` starts a fresh subprocess on demand) — there is no cap on how
+many can run at once, only on how many spares wait between questions.
+
+On Linux the workers are forked from one process that has loaded the agent
+(see ``worker_start_method``), so they share what it loaded instead of each
+holding a copy, and a cold start is a fork and a few connections, not the
+imports.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import multiprocessing as mp
+import os
+import sys
 import threading
 import time
 from queue import Empty
@@ -55,6 +63,123 @@ _QUEUE_POLL_S = 0.25
 
 # Grace window between SIGTERM and SIGKILL.
 _TERMINATE_GRACE_S = 1.0
+
+# Idle workers the pool keeps ready, when ``CHAT_WARM_WORKERS`` does not say.
+#
+# A question asked while every idle worker is taken waits for a new one. When
+# each worker loads the agent itself (``spawn``) that is about 2.6s for the
+# process and 3.4-4.3s for the question: with one idle worker, 6 to 11 of 50
+# questions asked four at a time; with two, 2 or 3. So two are kept, at about
+# 230 MB each that no other process shares.
+#
+# Forked from the process that has loaded the agent, a new worker is ready in
+# about 0.1s, and none of those 50 questions took over 1s with one idle
+# worker. One more would be about 60 MB once it has answered questions, for a
+# few tenths of a second on a question that overlaps another. So one is kept.
+_DEFAULT_WARM_WORKERS_SPAWNED = 2
+_DEFAULT_WARM_WORKERS_FORKED = 1
+_MAX_WARM_WORKERS = 32
+
+
+def _default_warm_workers() -> int:
+    if worker_start_method() == "forkserver":
+        return _DEFAULT_WARM_WORKERS_FORKED
+    return _DEFAULT_WARM_WORKERS_SPAWNED
+
+
+def warm_worker_count() -> int:
+    """``CHAT_WARM_WORKERS`` as a count, or the default when unset or unusable.
+
+    The default is one when workers are forked and two when each is started
+    with ``spawn``: see the comment on the two constants.
+    """
+    raw = os.environ.get("CHAT_WARM_WORKERS", "").strip()
+    if not raw:
+        return _default_warm_workers()
+    try:
+        count = int(raw)
+    except ValueError:
+        count = 0
+    if 1 <= count <= _MAX_WARM_WORKERS:
+        return count
+    default = _default_warm_workers()
+    logger.warning(
+        "CHAT_WARM_WORKERS=%r is not a whole number from 1 to %d; keeping %d",
+        raw,
+        _MAX_WARM_WORKERS,
+        default,
+    )
+    return default
+
+
+#: Imported by the process the workers are forked from (see ``_context``).
+_PRELOAD_MODULE = "auto_ontology.server.chat.worker_preload"
+
+# After a worker could not be started from the fork server, how long the
+# workers that follow are started with ``spawn``, as on a platform that has no
+# fork server: chat has no other way to answer, and a start that fails costs
+# the whole wait for it. Then the fork server is tried again, so one bad
+# moment does not leave every later worker loading the agent for itself.
+_FORK_SERVER_RETRY_S = 60.0
+_spawn_until = 0.0  # on the clock of ``time.monotonic``
+
+
+def worker_start_method() -> str:
+    """How a worker process is started: ``forkserver`` or ``spawn``.
+
+    ``forkserver`` on Linux unless ``CHAT_WORKER_START=spawn``. The agent's
+    imports are about 230 MB that no process shares with another when each
+    worker loads them itself. Forked from one process that has loaded them,
+    the workers share those pages with it and with each other, and start
+    without importing anything: measured at 0.1s to ready against about 3s.
+
+    That process is one more to hold, so one worker takes as much this way
+    as with ``spawn``. What it saves is every worker after the first, by about
+    170 MB each, and the wait for one: which is why one idle worker is enough
+    here (see ``warm_worker_count``).
+
+    Linux only by default: a process that has loaded macOS system frameworks
+    is not safe to fork, and Windows cannot fork.
+    """
+    return _start_method(
+        os.environ.get("CHAT_WORKER_START", "").strip().lower(),
+        sys.platform,
+        "forkserver" in mp.get_all_start_methods(),
+    )
+
+
+@functools.lru_cache(maxsize=None)
+def _start_method(wanted: str, platform: str, available: bool) -> str:
+    """``worker_start_method`` for one setting, which it warns about once."""
+    if wanted == "spawn":
+        return "spawn"
+    if wanted == "forkserver":
+        if available:
+            return "forkserver"
+        logger.warning(
+            "CHAT_WORKER_START=forkserver is not available on this platform; "
+            "starting chat workers with spawn"
+        )
+        return "spawn"
+    if wanted:
+        logger.warning(
+            "CHAT_WORKER_START=%r is neither forkserver nor spawn; using the default",
+            wanted,
+        )
+    return "forkserver" if platform == "linux" and available else "spawn"
+
+
+def _context() -> Any:
+    """The multiprocessing context a worker and its queues are made in."""
+    if worker_start_method() == "spawn" or time.monotonic() < _spawn_until:
+        return mp.get_context("spawn")
+    context = mp.get_context("forkserver")
+    # Takes effect when the fork server starts, with the first worker. It is
+    # one more process, started the way ``spawn`` starts one: single-threaded
+    # and holding no connection, so forking it is safe where forking this
+    # server is not.
+    context.set_forkserver_preload([_PRELOAD_MODULE])
+    return context
 
 
 def _worker_loop(
@@ -244,19 +369,46 @@ class PrewarmedWorker:
         worker.kill()               # SIGTERM → SIGKILL; idempotent
     """
 
+    #: Which refresh of its pool the worker was started under; the pool sets
+    #: it, and takes back no worker started before its latest refresh.
+    generation: int = 0
+
     def __init__(self) -> None:
-        self._ctx = mp.get_context("spawn")
-        self._in_q: "mp.Queue[tuple[str, Any]]" = self._ctx.Queue()
-        self._out_q: "mp.Queue[tuple[str, Any]]" = self._ctx.Queue()
-        self._proc = self._ctx.Process(
+        # Set by ``drain_until_ready`` when the subprocess reports an init
+        # error or exits before sending READY; ``events()`` raises it.
+        self._startup_error: str | None = None
+        context = _context()
+        self._make(context)
+        try:
+            self._proc.start()
+        except (OSError, EOFError):
+            if context.get_start_method() != "forkserver":
+                raise
+            # No fork server to start from: it could not be started (no
+            # writable temporary directory for its socket, say) or it died
+            # with this request in hand.
+            global _spawn_until
+            _spawn_until = time.monotonic() + _FORK_SERVER_RETRY_S
+            logger.warning(
+                "Could not start a chat worker from the fork server; starting "
+                "this one and those of the next %.0fs with spawn, which takes "
+                "about 230 MB a worker and 3s a start",
+                _FORK_SERVER_RETRY_S,
+                exc_info=True,
+            )
+            self._make(mp.get_context("spawn"))
+            self._proc.start()
+
+    def _make(self, context: Any) -> None:
+        """Make the queues and the process, not yet started, in *context*."""
+        self._ctx = context
+        self._in_q: "mp.Queue[tuple[str, Any]]" = context.Queue()
+        self._out_q: "mp.Queue[tuple[str, Any]]" = context.Queue()
+        self._proc = context.Process(
             target=_worker_loop,
             args=(self._in_q, self._out_q),
             daemon=True,
         )
-        # Set by ``drain_until_ready`` when the subprocess reports an init
-        # error or exits before sending READY; ``events()`` raises it.
-        self._startup_error: str | None = None
-        self._proc.start()
 
     def is_alive(self) -> bool:
         return self._proc.is_alive()
@@ -399,92 +551,180 @@ class PrewarmedWorker:
 
 
 class WarmPool:
-    """Maintains exactly one prewarmed standby worker.
+    """Keeps up to ``size`` prewarmed workers idle and ready.
 
-    * ``acquire()`` — take the standby (or cold-start synchronously if it
-      isn't there yet); does NOT immediately spawn a replacement, since the
+    * ``acquire()`` — take an idle worker (or cold-start synchronously if
+      none is there); does NOT immediately spawn a replacement, since the
       caller decides whether the acquired worker will be returned (natural
       end) or killed (cancel).
     * ``return_alive(w)`` — request finished naturally; if ``w`` is still
-      alive, put it back as the standby (no fresh spawn needed). Otherwise
-      spawn a new standby.
+      alive and there is room, it goes back with the idle ones (no fresh
+      spawn needed). A dead one is replaced by a spawn.
     * ``replace(w)`` — request was cancelled; kill ``w`` and spawn a new
-      standby in the background.
+      worker in the background if the pool is short of one.
+    * ``refresh()`` — connections changed; every worker started before now
+      is dropped: the idle ones and those still starting at once, a busy one
+      when it comes back.
 
     All spawn work happens off the request thread so we never block a POST
-    on subprocess startup unless the standby genuinely isn't there yet.
+    on subprocess startup unless no idle worker is there yet.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, size: int | None = None) -> None:
+        self._size = warm_worker_count() if size is None else max(size, 1)
         self._lock = threading.Lock()
-        self._standby: PrewarmedWorker | None = None
-        self._spawn_async()
+        self._idle: list[PrewarmedWorker] = []
+        # Of the current generation: how many workers are on their way, and
+        # the ones whose process is already up and importing.
+        self._spawning = 0
+        self._starting: list[PrewarmedWorker] = []
+        self._generation = 0
+        self._top_up()
 
-    def _spawn_async(self) -> None:
-        threading.Thread(target=self._spawn_sync, daemon=True).start()
+    def _top_up(self, at_most: int | None = None) -> None:
+        """Start workers until the idle and the starting ones make up ``size``.
 
-    def _spawn_sync(self) -> None:
-        worker = PrewarmedWorker()
-        # Block here (off the request path) until imports complete, so
-        # ``acquire()`` is more likely to hand back a fully warm worker.
-        # We don't enforce a timeout — initial imports can be slow on
-        # cold caches and we'd rather wait than serve a half-warm one.
-        if not worker.drain_until_ready():
-            # Don't keep a worker that failed to start as the standby;
-            # ``acquire()`` cold-starts one and reports the failure.
-            logger.error(
-                "Standby chat worker failed to start: %s", worker.startup_error
-            )
-            worker.kill()
-            return
+        *at_most* caps how many this call starts. A worker lost to a cancel is
+        made up for by one: the others missing from the idle list are busy and
+        on their way back, and starting one for each of them as well would
+        only start processes to kill them when the busy ones return.
+        """
         with self._lock:
-            if self._standby is None:
-                self._standby = worker
-                return
-        # A concurrent return_alive filled the slot first; drop the spare.
+            self._idle = [w for w in self._idle if w.is_alive()]
+            missing = max(self._size - len(self._idle) - self._spawning, 0)
+            if at_most is not None:
+                missing = min(missing, at_most)
+            self._spawning += missing
+            generation = self._generation
+        for _ in range(missing):
+            self._spawn_async(generation)
+
+    def _spawn_async(self, generation: int) -> None:
+        threading.Thread(
+            target=self._spawn_sync, args=(generation,), daemon=True
+        ).start()
+
+    def _spawn_sync(self, generation: int) -> None:
+        worker: PrewarmedWorker | None = None
+        ready = False
+        try:
+            with self._lock:
+                if generation != self._generation:
+                    # A refresh came first and has started its own.
+                    return
+            worker = PrewarmedWorker()
+            worker.generation = generation
+            with self._lock:
+                current = generation == self._generation
+                if current:
+                    # Where a refresh finds it, to stop it at once: left to
+                    # finish its imports first, every refresh in a quick run
+                    # of them would have a pool's worth of processes starting
+                    # at the same time.
+                    self._starting.append(worker)
+            if current:
+                # Block here (off the request path) until imports complete, so
+                # ``acquire()`` is more likely to hand back a fully warm
+                # worker. We don't enforce a timeout — initial imports can be
+                # slow on cold caches and we'd rather wait than serve a
+                # half-warm one.
+                ready = worker.drain_until_ready()
+        finally:
+            with self._lock:
+                current = generation == self._generation
+                if current:
+                    self._spawning -= 1
+                    if worker in self._starting:
+                        self._starting.remove(worker)
+                keep = (
+                    ready
+                    and worker is not None
+                    and current
+                    and len(self._idle) < self._size
+                )
+                if keep:
+                    self._idle.append(worker)
+        if worker is None or keep:
+            return
+        if current and not ready:
+            # Don't keep a worker that failed to start; ``acquire()``
+            # cold-starts one and reports the failure. It is not started
+            # again from here: the next question that finds no idle worker
+            # starts its own and brings it back.
+            logger.error("Idle chat worker failed to start: %s", worker.startup_error)
+        # Otherwise returned workers filled the pool first, or a refresh has
+        # made this one stale; either way it is a spare nobody will use.
         worker.kill()
 
     def acquire(self) -> PrewarmedWorker:
         with self._lock:
-            w = self._standby
-            self._standby = None
-        if w is not None and w.is_alive():
-            return w
-        # Standby missing/dead — pay cold start synchronously this once.
+            while self._idle:
+                w = self._idle.pop()
+                if w.is_alive():
+                    return w
+            generation = self._generation
+        # None idle — pay cold start synchronously this once.
         w = PrewarmedWorker()
+        w.generation = generation
         if not w.drain_until_ready():
             # Hand the failed worker back anyway: its ``events()`` raises the
             # startup error, which the router streams as an error event, and
-            # releasing it spawns a replacement standby.
+            # releasing it spawns a replacement.
             logger.error("Chat worker failed to start: %s", w.startup_error)
             w.kill()
         return w
 
     def return_alive(self, worker: PrewarmedWorker) -> None:
-        if not worker.is_alive():
-            self._spawn_async()
-            return
-        with self._lock:
-            if self._standby is None:
-                self._standby = worker
-                return
-        worker.kill()
+        if worker.is_alive():
+            with self._lock:
+                if (
+                    worker.generation == self._generation
+                    and len(self._idle) < self._size
+                ):
+                    self._idle.append(worker)
+                    return
+            # The pool is full, or the worker predates a refresh and still
+            # holds the connections from before it.
+            self._discard(worker)
+        self._top_up(at_most=1)
+
+    def _discard(self, worker: PrewarmedWorker) -> None:
+        """Kill a worker nobody will use, without making the caller wait.
+
+        The caller is a run on its way to telling its stream that it is over,
+        and a kill can take seconds.
+        """
+        threading.Thread(target=worker.kill, daemon=True).start()
 
     def replace(self, worker: PrewarmedWorker) -> None:
         worker.kill()
-        with self._lock:
-            if self._standby is not None and self._standby.is_alive():
-                return
-        self._spawn_async()
+        self._top_up(at_most=1)
+
+    def refresh(self) -> None:
+        """Replace the idle workers; a busy one is dropped when it is returned."""
+        for worker in self._drop_generation():
+            # Not waited for: the caller is a request that saved a connection.
+            self._discard(worker)
+        self._top_up()
 
     def shutdown(self) -> None:
         """Tear down on server shutdown so we don't leak orphaned subprocs."""
 
+        for worker in self._drop_generation():
+            worker.kill()
+
+    def _drop_generation(self) -> list[PrewarmedWorker]:
+        """Start a new generation; the idle and the starting workers of the old.
+
+        A busy worker is not among them: it finds itself stale when it is
+        returned.
+        """
         with self._lock:
-            standby = self._standby
-            self._standby = None
-        if standby is not None:
-            standby.kill()
+            self._generation += 1
+            self._spawning = 0
+            dropped = self._idle + self._starting
+            self._idle, self._starting = [], []
+        return dropped
 
 
 _pool: WarmPool | None = None
@@ -511,11 +751,5 @@ def shutdown_pool() -> None:
 
 
 def refresh_chat_workers() -> None:
-    """Replace the warm standby worker so the next request loads fresh connectors."""
-    pool = get_pool()
-    with pool._lock:
-        standby = pool._standby
-        pool._standby = None
-    if standby is not None:
-        standby.kill()
-    pool._spawn_async()
+    """Replace the warm workers so the next requests load fresh connectors."""
+    get_pool().refresh()

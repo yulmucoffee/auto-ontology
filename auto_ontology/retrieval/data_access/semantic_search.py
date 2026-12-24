@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Literal
 from auto_ontology.catalog.constants import Labels
 
 from auto_ontology.semantic.constants import LABEL_SQL_ATTRIBUTE
+from auto_ontology.utils.retriever import shared_query_embeddings
 
 if TYPE_CHECKING:
     from auto_ontology.utils.retriever import Retriever
@@ -250,7 +251,8 @@ def search_semantic_index(
     label-specific *k* rows.  *per_label_k* can be a single int or a
     ``{label: k}`` dict (e.g. ``{"Column": 10, "CustomAnalysis": 3}``).
     When no *label_filter* is given, falls back to a single query with
-    ``DEFAULT_FETCH_LIMIT``.
+    ``DEFAULT_FETCH_LIMIT``. *entity* is embedded once however many labels
+    are queried.
 
     The filter format (SQL string vs. dict) is read off the VDB the caller
     plugged into the retriever — see :func:`_metadata_filter_format`.
@@ -261,22 +263,24 @@ def search_semantic_index(
     labels_to_query = list(allowed_labels) if allowed_labels else [None]
 
     all_hits: list[dict] = []
-    for label in labels_to_query:
-        where_clause = _build_metadata_where_clause(
-            labels=[label] if label else None,
-            database_name=database_name,
-            schema_name=schema_name,
-            fmt=fmt,
-        )
-        vdb_kwargs = {"where": where_clause} if where_clause else None
-        top_k = (
-            _resolve_label_k(per_label_k, label)
-            if where_clause
-            else DEFAULT_FETCH_LIMIT
-        )
+    # Every label searches for the same text, so it is embedded once.
+    with shared_query_embeddings():
+        for label in labels_to_query:
+            where_clause = _build_metadata_where_clause(
+                labels=[label] if label else None,
+                database_name=database_name,
+                schema_name=schema_name,
+                fmt=fmt,
+            )
+            vdb_kwargs = {"where": where_clause} if where_clause else None
+            top_k = (
+                _resolve_label_k(per_label_k, label)
+                if where_clause
+                else DEFAULT_FETCH_LIMIT
+            )
 
-        hits = retriever.query(entity, top_k=top_k, vdb_kwargs=vdb_kwargs)
-        all_hits.extend(hits)
+            hits = retriever.query(entity, top_k=top_k, vdb_kwargs=vdb_kwargs)
+            all_hits.extend(hits)
 
     return _hits_to_semantic_rows(
         all_hits, label_filter=allowed_labels, per_label_k=per_label_k

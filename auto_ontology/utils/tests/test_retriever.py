@@ -96,3 +96,75 @@ def test_query_does_not_retry_a_client_error(
     with pytest.raises(openai.AuthenticationError):
         retriever.query("orders")
     assert slept == []
+
+
+def _counting_embed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    embedded: list[str] = []
+
+    def _embed(texts: list[str], params: Any, input_type: str, **kw: Any) -> list:
+        embedded.extend(texts)
+        return [[float(len(embedded)), 0.0] for _ in texts]
+
+    monkeypatch.setattr(retriever_mod, "embed_texts", _embed)
+    return embedded
+
+
+def test_a_text_is_embedded_once_inside_the_shared_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    embedded = _counting_embed(monkeypatch)
+    # Two retrievers, as the semantic and the physical collection have, built
+    # from equal parameters rather than from one object.
+    semantic = retriever_mod.Retriever(_Store(), EmbedParams("m", "http://embed"))
+    physical = retriever_mod.Retriever(_Store(), EmbedParams("m", "http://embed"))
+
+    with retriever_mod.shared_query_embeddings():
+        semantic.query("orders")
+        semantic.query("orders", vdb_kwargs={"where": {"label": "Term"}})
+        physical.query("orders")
+        with retriever_mod.shared_query_embeddings():
+            physical.query("customers")
+        physical.query("customers")
+
+    assert embedded == ["orders", "customers"]
+
+
+def test_every_call_embeds_outside_the_shared_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    embedded = _counting_embed(monkeypatch)
+    retriever = retriever_mod.Retriever(_Store(), EmbedParams("m", "http://embed"))
+
+    with retriever_mod.shared_query_embeddings():
+        retriever.query("orders")
+    retriever.query("orders")
+
+    assert embedded == ["orders", "orders"]
+
+
+def test_another_model_is_not_served_a_shared_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    embedded = _counting_embed(monkeypatch)
+
+    with retriever_mod.shared_query_embeddings():
+        first = retriever_mod.embed_query("orders", EmbedParams("m", "http://embed"))
+        other = retriever_mod.embed_query("orders", EmbedParams("n", "http://embed"))
+
+    assert embedded == ["orders", "orders"]
+    assert first != other
+
+
+def test_a_failed_embedding_is_not_shared(
+    monkeypatch: pytest.MonkeyPatch, slept: list[float]
+) -> None:
+    outcomes = [_status(openai.AuthenticationError, 401), [1.0, 0.0]]
+    retriever = _retriever(monkeypatch, outcomes)
+
+    with retriever_mod.shared_query_embeddings():
+        with pytest.raises(openai.AuthenticationError):
+            retriever.query("orders")
+        hits = retriever.query("orders")
+
+    assert [hit["metadata"]["id"] for hit in hits] == ["t1"]
+    assert outcomes == []

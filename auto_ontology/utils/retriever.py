@@ -9,6 +9,9 @@ from __future__ import annotations
 import logging
 import random
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from openai import APIConnectionError, APIStatusError
@@ -94,15 +97,56 @@ class Retriever:
         return embed_query(text, self.embed_params)
 
 
+#: Query vectors already made inside :func:`shared_query_embeddings`, keyed by
+#: who embedded what. ``None`` outside one, where every call embeds.
+_shared_vectors: ContextVar[dict[tuple[EmbedParams, str], list[float] | None] | None]
+_shared_vectors = ContextVar("shared_query_vectors", default=None)
+
+
+@contextmanager
+def shared_query_embeddings() -> Iterator[None]:
+    """Embed each distinct query text once for as long as the block runs.
+
+    One search asks for the same text several times over: once per label,
+    since each label is its own filtered query, and again in the other
+    collection. The vector is the same every time, so inside this block the
+    endpoint is asked once and the answer reused -- six requests became one
+    per catalog search. Nothing outlives the block, so a vector is never
+    served after the model behind the endpoint could have changed, and a
+    failed request is not remembered. Entering it again inside itself keeps
+    the outer block's vectors.
+    """
+    if _shared_vectors.get() is not None:
+        yield
+        return
+    token = _shared_vectors.set({})
+    try:
+        yield
+    finally:
+        _shared_vectors.reset(token)
+
+
 def embed_query(text: str, params: EmbedParams | None = None) -> list[float] | None:
     """*text* embedded as a search query, or ``None`` when it is blank.
 
     A timeout, a dropped connection or a 5xx/408/429 is retried with backoff;
     anything else, or a blip that outlasts the attempts, raises. Every search
     path embeds through here, so a stalled endpoint costs each one the same
-    three short attempts rather than the ingest-sized wait.
+    three short attempts rather than the ingest-sized wait. Inside
+    :func:`shared_query_embeddings` a text already embedded there is returned
+    without another request.
     """
     params = params or get_embed_params()
+    shared = _shared_vectors.get()
+    if shared is None:
+        return _request_query_embedding(text, params)
+    key = (params, text)
+    if key not in shared:
+        shared[key] = _request_query_embedding(text, params)
+    return shared[key]
+
+
+def _request_query_embedding(text: str, params: EmbedParams) -> list[float] | None:
     for attempt in range(1, _QUERY_ATTEMPTS + 1):
         try:
             return embed_texts(

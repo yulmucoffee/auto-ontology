@@ -8,7 +8,7 @@ exactly as upstream ships it, Korean must carry the Korean behaviour.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -110,6 +110,51 @@ def test_agent_directive_dates_the_question(korean: None) -> None:
     text = ld.agent_language_directive(date(2026, 12, 23))
     assert "Today's date is 2026-12-23" in text
     assert text.endswith(ld.answer_language_directive())
+
+
+def test_agent_directive_keeps_the_period_off_the_databases_clock(korean: None) -> None:
+    """The date above is Korea's; ``CURRENT_DATE`` is the database server's."""
+    text = ld.agent_language_directive(date(2026, 12, 23))
+    assert "as date literals" in text
+    assert "rather than reading the day from the database (CURRENT_DATE" in text
+    # Oracle writes them DATE '2024-05-01': no one spelling is given.
+    assert "'20" not in text
+
+
+# 00:30 on New Year's Day in Seoul, 15:30 the day before on a UTC server.
+_NEW_YEAR_IN_SEOUL = datetime(2026, 12, 31, 15, 30, tzinfo=timezone.utc)
+
+
+def test_today_is_read_in_korea_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUTO_ONTOLOGY_TIMEZONE", raising=False)
+    assert ld.local_today(_NEW_YEAR_IN_SEOUL) == date(2027, 1, 1)
+
+
+def test_today_follows_the_configured_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_TIMEZONE", "America/New_York")
+    assert ld.local_today(_NEW_YEAR_IN_SEOUL) == date(2026, 12, 31)
+
+
+@pytest.mark.parametrize("zone", ["Mars/Olympus", "/etc/passwd", "Asia"])
+def test_an_unknown_zone_falls_back_to_the_servers_date(
+    monkeypatch: pytest.MonkeyPatch, zone: str
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_TIMEZONE", zone)
+    assert ld.local_today(_NEW_YEAR_IN_SEOUL) == _NEW_YEAR_IN_SEOUL.astimezone().date()
+    assert ld.local_today() == date.today()
+
+
+def test_an_unknown_zone_is_reported_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ld._zone.cache_clear()
+    monkeypatch.setenv("AUTO_ONTOLOGY_TIMEZONE", "Mars/Phobos")
+
+    with caplog.at_level("WARNING", logger=ld.__name__):
+        for _ in range(3):
+            ld.local_today()
+
+    assert [record.args for record in caplog.records] == [("Mars/Phobos",)]
 
 
 def test_follow_up_prompt(english: None, monkeypatch: pytest.MonkeyPatch) -> None:

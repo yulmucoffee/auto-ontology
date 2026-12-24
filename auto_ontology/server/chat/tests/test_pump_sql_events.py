@@ -226,3 +226,70 @@ def test_no_sql_event_leaves_the_turn_unchanged(
     _run_pump([{"type": "error", "message": "boom"}])
 
     assert persisted[0]["sql_code"] is None
+
+
+def test_the_conversation_is_free_before_the_stream_hears_the_end(
+    persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that asks again the moment it reads ``[DONE]`` must not get a 409."""
+    finished_at_release: list[bool] = []
+    monkeypatch.setattr(
+        router,
+        "_release",
+        lambda slot: finished_at_release.append(slot.finished.is_set()),
+    )
+
+    slot = _run_pump([{"type": "result", "answer": {"response": "1"}}])
+
+    assert finished_at_release == [False]
+    assert slot.finished.is_set()
+
+
+def test_a_failed_run_ends_the_stream_before_its_worker_is_killed(
+    persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Killing a worker can take seconds, and nothing waits on that."""
+    finished_at_release: list[bool] = []
+    monkeypatch.setattr(
+        router,
+        "_release",
+        lambda slot: finished_at_release.append(slot.finished.is_set()),
+    )
+
+    class _Broken:
+        def events(self) -> Iterator[dict[str, Any]]:
+            raise RuntimeError("worker died")
+
+    slot = router._Slot(
+        key="user:conv",
+        worker=_Broken(),  # type: ignore[arg-type]
+        user_id="user",
+        conversation_id=uuid.uuid4(),
+        analytics_id="analytics",
+        question="how many orders?",
+        client_alive=threading.Event(),
+        cancelled=threading.Event(),
+        released=threading.Event(),
+    )
+    router._pump(slot)
+
+    assert slot.worker_failed
+    assert finished_at_release == [True]
+
+
+def test_a_failed_release_still_ends_the_stream(
+    persisted: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise whoever is reading the run would wait on it for good."""
+    slots: list[router._Slot] = []
+
+    def _fail(slot: router._Slot) -> None:
+        slots.append(slot)
+        raise RuntimeError("pool is gone")
+
+    monkeypatch.setattr(router, "_release", _fail)
+
+    with pytest.raises(RuntimeError, match="pool is gone"):
+        _run_pump([{"type": "result", "answer": {"response": "1"}}])
+
+    assert slots[0].finished.is_set()

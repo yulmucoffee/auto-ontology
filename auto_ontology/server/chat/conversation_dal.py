@@ -122,9 +122,13 @@ def prepare_conversation(
             if owner is None or owner["user_id"] != user_id:
                 raise ConversationAccessError(conversation_str)
 
+            # Only whether a message holds a result table is used, never the
+            # table: read whole, every question in a conversation loaded every
+            # result stored in it so far.
             cur.execute(
                 f"""
-                SELECT role, content, sql_code, sql_response
+                SELECT role, content, sql_code,
+                       CASE WHEN sql_response IS NOT NULL THEN '' END AS sql_response
                 FROM {FRONTEND_SCHEMA}.messages
                 WHERE conversation_id = %s
                 ORDER BY created_at ASC, id ASC

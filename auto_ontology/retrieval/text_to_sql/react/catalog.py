@@ -77,6 +77,7 @@ from auto_ontology.utils.column_types import is_string_type
 from auto_ontology.utils.retriever import (
     get_data_objects_retriever,
     get_semantic_objects_retriever,
+    shared_query_embeddings,
 )
 from auto_ontology.semantic.constants import (
     LABEL_COLUMN_ATTRIBUTE,
@@ -1059,11 +1060,14 @@ def retrieve(ctx: ToolContext, query: str, kinds: list[str] | None = None) -> st
     if not query:
         return "Error: query is empty. Say what you are looking for."
     labels = resolve_kinds(kinds)
-    hits = _merge_hits(
-        _meaning_hits(ctx, query, labels),
-        _uncovered_physical_hits(ctx, query, labels),
-        _name_hits(ctx, query, labels),
-    )
+    # The semantic and the physical collection are searched for the same text
+    # by the same embedding model: one request serves both.
+    with shared_query_embeddings():
+        hits = _merge_hits(
+            _meaning_hits(ctx, query, labels),
+            _uncovered_physical_hits(ctx, query, labels),
+            _name_hits(ctx, query, labels),
+        )
 
     table_ids, matched = _resolve_tables(ctx, hits)
     new_ids = [tid for tid in table_ids if tid not in ctx.seen_tables]

@@ -25,12 +25,14 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 import psycopg
 from psycopg import sql
 from langchain_core.embeddings import Embeddings
 from langchain_postgres import Column, PGEngine, PGVectorStore
+from langchain_postgres.v2.indexes import QueryOptions
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,57 @@ _DEFAULT_EMBED_DIMENSIONS = 2048
 #: The widest column the HNSW index can hold: pgvector caps HNSW over halfvec
 #: at 4000 dimensions (see ``_create_vector_index``).
 _MAX_EMBED_DIMENSIONS = 4000
+
+
+#: The first pgvector release whose HNSW scan can resume (``hnsw.iterative_scan``).
+_ITERATIVE_SCAN_SINCE = (0, 8)
+
+
+@dataclass
+class _ResumedScan(QueryOptions):
+    """Have a filtered search read on through the index until it has its rows.
+
+    Every search here filters on ``label`` and ``database_name``, and the HNSW
+    index knows neither: it hands Postgres its ``hnsw.ef_search`` (40) nearest
+    rows and the ``WHERE`` drops the rest. A label that is rare among those
+    neighbours then comes back short or empty although matching rows exist:
+    with 768-wide vectors, two searches in three for a definition returned
+    nothing, on a 300-table catalog as on a 3,000-table one. Resumed, the index
+    is asked for more until the ``LIMIT`` is met or ``hnsw.max_scan_tuples``
+    (20,000) rows were read.
+
+    That bound is also what a search for a label with no rows at all costs
+    where the planner answers it from the index: 4 ms became 80 on a
+    40,000-row collection of 768-wide vectors, and stayed 4 on a 4,000-row one.
+
+    ``relaxed_order`` because it found more of the true nearest than
+    ``strict_order`` did, which discards a closer row it meets late; the rows
+    can then arrive slightly out of order, so :meth:`PostgresVDB.retrieval`
+    sorts them.
+
+    ``hnsw.ef_search`` is left alone on purpose. Raising it found a few more
+    of the true nearest, but the planner prices the index by it: on a
+    collection of 1024-wide vectors a search for a rare label moved onto a scan
+    of the whole table, and at 2048 one for a common label moved off it. This
+    setting changes no plan, only how far an index scan reads.
+    """
+
+    def to_parameter(self) -> list[str]:
+        """The settings the store runs as ``SET LOCAL`` ahead of each search."""
+        return ["hnsw.iterative_scan = relaxed_order"]
+
+    def to_string(self) -> str:
+        return self.to_parameter()[0]
+
+
+def _release(version: str) -> tuple[int, ...]:
+    """The leading numbers of an extension version: ``"0.8.1"`` -> ``(0, 8, 1)``."""
+    numbers: list[int] = []
+    for part in version.split("."):
+        if not part.isdigit():
+            break
+        numbers.append(int(part))
+    return tuple(numbers)
 
 
 def _embed_dimensions() -> int:
@@ -380,6 +433,9 @@ _engine_cond = threading.Condition(threading.RLock())
 # (connection string, schema, table) of collections known to exist, so a
 # store built per call skips the existence check after the first.
 _known_tables: set[tuple[str, str, str]] = set()
+# Connection string -> whether its pgvector can resume an index scan (see
+# ``_ResumedScan``), so a store built per call asks the server once.
+_resumable: dict[str, bool] = {}
 # Two stores' first writes on the same collection would both find the table
 # missing and both create it, and one would fail on a duplicate type.
 _table_creation_lock = threading.Lock()
@@ -461,6 +517,7 @@ def dispose_engine(timeout: float = _DISPOSE_TIMEOUT) -> None:
         _engine_cond.wait_for(lambda: _engine_users == 0, timeout=timeout)
         engine, _engine = _engine, None
         _known_tables.clear()
+        _resumable.clear()
     if engine is not None:
         _dispose(engine, timeout)
 
@@ -485,6 +542,7 @@ def _forget_engine_after_fork() -> None:
     _engine_cond = threading.Condition(threading.RLock())
     _table_creation_lock = threading.Lock()
     _known_tables.clear()
+    _resumable.clear()
     PGEngine._default_loop = None
     PGEngine._default_thread = None
 
@@ -715,9 +773,49 @@ class PostgresVDB:
             table_name=self.collection_name,
             schema_name=self.schema_name,
             metadata_columns=[_DATABASE_METADATA_COLUMN, _LABEL_METADATA_COLUMN],
+            index_query_options=self._search_options(),
         )
         self._store_engine = engine
         return self._store
+
+    def _search_options(self) -> Optional[QueryOptions]:
+        """What the store sets ahead of each search, or ``None`` for nothing.
+
+        Asked of the server rather than assumed: an older pgvector rejects the
+        setting, and :meth:`retrieval` turns a failed search into an empty one,
+        so setting it blindly would quietly empty every search there. Such a
+        server searches as it did before.
+
+        A failure to ask is raised like any other failure to build the store,
+        which is then built again on the next call: answered with a guess, one
+        dropped connection would leave this process searching the old way
+        until it was restarted.
+        """
+        resumes = _resumable.get(self.connection_string)
+        if resumes is None:
+            version = self._pgvector_version()
+            resumes = _release(version)[:2] >= _ITERATIVE_SCAN_SINCE
+            if not resumes:
+                logger.warning(
+                    "PostgresVDB: pgvector %s cannot resume an index scan, so a "
+                    "filtered search can return fewer rows than exist. Upgrade "
+                    "to 0.8 or later, then restart: the answer is kept for the "
+                    "life of the process.",
+                    version or "(not installed)",
+                )
+            with _engine_cond:
+                _resumable[self.connection_string] = resumes
+        return _ResumedScan() if resumes else None
+
+    def _pgvector_version(self) -> str:
+        """The installed pgvector's version, or ``""`` where there is none."""
+        with psycopg.connect(self.connection_string) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+                )
+                row = cur.fetchone()
+        return str(row[0]) if row else ""
 
     def _create_table(self, engine: PGEngine) -> None:
         """Create the collection's schema, table and vector index."""
@@ -1279,6 +1377,8 @@ class PostgresVDB:
                     filter=kwargs.get("where", None),
                     k=top_k,
                 )
+                # Nearest first: a resumed index scan (see ``_ResumedScan``)
+                # may hand its rows over slightly out of order.
                 results.append(
                     [
                         {
@@ -1286,7 +1386,7 @@ class PostgresVDB:
                             "metadata": doc.metadata,
                             "_distance": float(score),
                         }
-                        for doc, score in hits
+                        for doc, score in sorted(hits, key=lambda hit: hit[1])
                     ]
                 )
             except Exception as e:

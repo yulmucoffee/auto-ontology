@@ -17,9 +17,19 @@ against the system prompt.
 from __future__ import annotations
 
 import copy
-from datetime import date
+import functools
+import logging
+import os
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 
 from auto_ontology.utils.language import is_korean
+
+logger = logging.getLogger(__name__)
+
+#: Where "today" is read in Korean mode unless ``AUTO_ONTOLOGY_TIMEZONE`` names
+#: another IANA zone.
+_DEFAULT_TIMEZONE = "Asia/Seoul"
 
 _ANSWER_LANGUAGE_KO = """
 
@@ -38,7 +48,10 @@ _AGENT_KO = """
 ## Korean questions and data
 Today's date is {today}. Resolve relative periods (지난달, 이번 주, 올해, 작년, \
 전월) against it, as calendar periods: 지난달 is the whole previous month, not \
-the last 30 days.
+the last 30 days. Write the dates you arrive at into the SQL as date literals, \
+in the form this database takes them, rather than reading the day from the \
+database (CURRENT_DATE, NOW(), SYSDATE): its clock may be in another time zone, \
+and on another day.
 
 Search with nouns in dictionary form: drop the particles and endings attached \
 to them (매출액은 → 매출액, 고객별 → 고객). Keep Latin-script terms and codes as \
@@ -88,11 +101,49 @@ def answer_language_directive() -> str:
     return _ANSWER_LANGUAGE_KO if is_korean() else ""
 
 
+@functools.lru_cache(maxsize=8)
+def _zone(name: str) -> ZoneInfo | None:
+    """The zone called *name*, or ``None`` -- said once -- when it cannot be read.
+
+    Remembered, so that a mistyped name is reported once and not ahead of
+    every question.
+    """
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        logger.warning(
+            "Time zone %r cannot be loaded. Check AUTO_ONTOLOGY_TIMEZONE if it "
+            "is set (an IANA name such as Asia/Seoul is expected), and that "
+            "zone data is installed (the tzdata package). Dates in questions "
+            "are resolved against the server's own date instead.",
+            name,
+        )
+        return None
+
+
+def local_today(now: datetime | None = None) -> date:
+    """Today's date where the users are, which is not where the server's clock is.
+
+    A container runs on UTC unless told otherwise, so its own date is still
+    yesterday until 09:00 in Korea: a question asked at 08:30 on the 1st had
+    지난달 resolved against the last day of the month before. *now* is an
+    aware time to read instead of the clock.
+
+    The zone data comes with the ``tzdata`` package pandas depends on, so the
+    default resolves on an image that ships no zone files of its own.
+    """
+    name = os.environ.get("AUTO_ONTOLOGY_TIMEZONE", "").strip() or _DEFAULT_TIMEZONE
+    zone = _zone(name)
+    if zone is None:
+        return date.today() if now is None else now.astimezone().date()
+    return (now or datetime.now(timezone.utc)).astimezone(zone).date()
+
+
 def agent_language_directive(today: date | None = None) -> str:
     """Block for the ReAct agent: Korean questions and data, then the answer."""
     if not is_korean():
         return ""
-    day = today or date.today()
+    day = today or local_today()
     return _AGENT_KO.format(today=f"{day:%Y-%m-%d}") + _ANSWER_LANGUAGE_KO
 
 
@@ -136,6 +187,7 @@ __all__ = [
     "agent_language_directive",
     "answer_language_directive",
     "chart_language_directive",
+    "local_today",
     "localize_tools",
     "localized",
     "prose_reply_directive",
