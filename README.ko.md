@@ -81,6 +81,21 @@ cd frontend && pnpm install && pnpm i18n:check --unused --types
 `i18n:check`는 원본에 새로 생겨 아직 번역이 없는 문구를 파일 위치와 함께 알려 줍니다. 번역이 없는 문구는 영어로 나올 뿐 빌드는 깨지지 않습니다.
 엔진의 한국어 동작은 `AUTO_ONTOLOGY_LANGUAGE=ko`일 때만 켜지며, 대부분 이름에 `korean`이나 `language`가 들어간 파일에 있습니다.
 
+## 이슈와 PR
+
+버그 제보, 질문, 제안, PR 모두 환영합니다. 한국어와 영어 어느 쪽으로 써도 됩니다.
+
+- **버그, 제안, 질문:** [이슈 올리기](https://github.com/yulmucoffee/auto-ontology/issues/new/choose). 틀린 답변을 제보할 때는 질문, 나온 SQL, 기대한 결과를 함께 적어 주세요.
+- **PR:** 오타나 작은 버그는 이슈 없이 바로 보내도 됩니다. 큰 변경은 이슈에서 방향을 먼저 맞춰 주세요. 준비 방법은 [CONTRIBUTING.md](./CONTRIBUTING.md)에 있습니다.
+- **화면 번역:** 어색한 문구는 [frontend/i18n/ko.json](./frontend/i18n/ko.json)만 고쳐서 보내면 됩니다.
+- **보안 문제:** 공개 이슈로 올리지 말고 [SECURITY.md](./SECURITY.md)의 비공개 창구로 알려 주세요.
+
+실제 회사 데이터, 개인정보, 비밀번호, API 키는 올리지 마세요. 이슈와 PR은 누구나 볼 수 있습니다.
+
+들어온 이슈와 PR은 유지관리자의 AI 에이전트(Claude)가 검토하고, 유지관리자를 대신해 답변하거나 머지하거나 닫습니다. 보안, 라이선스, 새 의존성, CI, DB 스키마, 구조 변경, AI 에이전트 지침 파일은 유지관리자가 직접 결정합니다. 결정이 이해되지 않으면 그 글에 댓글을 남겨 주세요.
+
+영어 원본에서도 똑같이 생기는 문제는 [원본 레포](https://github.com/NVIDIA/auto-ontology/issues)에도 알리면 원본에서 고쳐질 수 있습니다.
+
 ## 라이선스와 상표
 
 원본과 같은 [Apache License 2.0](./LICENSE)을 따르며, 원본의 저작권 표시와 고지 파일을 그대로 두었습니다. 원본에서 바꾸거나 더한 파일은 [docs/korean-edition-changes.md](./docs/korean-edition-changes.md)에 있습니다.

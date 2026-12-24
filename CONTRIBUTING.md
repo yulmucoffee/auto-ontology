@@ -6,22 +6,36 @@ SPDX-License-Identifier: Apache-2.0
 
 # Contributing to Auto Ontology
 
-We welcome contributions: bug fixes, connectors, documentation, and examples.
+This is the unofficial Korean edition of
+[NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology). We welcome
+contributions: bug fixes, translations, connectors, documentation, and examples.
 This guide covers how to propose a change, set up a development environment,
 and get a pull request merged.
+
+한국어로 쓴 이슈와 PR도 환영합니다. 아래 절차는 같고, 요약은
+[README.ko.md](README.ko.md#이슈와-pr)에 있습니다.
+
+Issues and pull requests are public: leave out credentials, personal data, and
+real company data.
 
 Report security vulnerabilities through [SECURITY.md](SECURITY.md), not GitHub
 issues.
 
 ## Before you start
 
+- **Small fixes** (typos, translations, clear bugs): send a pull request, no
+  issue needed. UI translations live in one file,
+  [frontend/i18n/ko.json](frontend/i18n/ko.json).
+- **Problems that also happen in the English original:** consider reporting them
+  [upstream](https://github.com/NVIDIA/auto-ontology/issues) too, so they are
+  fixed for everyone. This edition merges upstream changes.
 - **Bugs:** search the existing issues, then open one with steps to reproduce,
   the commit or version, the connector, and the model you used.
 - **Fixes for an open issue:** comment on the issue to say you're working on
   it, so work isn't duplicated. Issues labeled `good first issue` are a good
   place to start.
 - **Connectors and integrations:** open an
-  [integration request](https://github.com/NVIDIA/auto-ontology/issues/new?template=integration.yml)
+  [integration request](https://github.com/yulmucoffee/auto-ontology/issues/new?template=integration.yml)
   and agree on the approach before writing code.
 - **Larger changes:** open an issue that describes the problem and the proposed
   design before sending a pull request.
@@ -100,15 +114,24 @@ change"`. CI runs `alembic check`.
 
 After you open it:
 
-- **CI:** a maintainer approves the workflows for first-time contributors. Until
-  then, checks show as waiting.
-- **Automated review:** CodeRabbit reviews every pull request. Address each
-  comment, or reply with your reasoning. Every review thread must be resolved
-  before merge.
-- **Approval:** a code owner (see `.github/CODEOWNERS`) must approve. Commits
-  pushed after an approval can require a fresh one.
-- **Skills:** changes under `skills/` are re-signed by a maintainer
-  (`/nvskills-ci`) before merge.
+- **CI:** the maintainer approves the workflows for first-time contributors. Until
+  then, checks show as waiting. All checks must pass before merge.
+- **Review:** the maintainer's AI agent (Claude) reviews issues and pull requests,
+  and merges or closes them on the maintainer's behalf. Address each comment, or
+  reply with your reasoning.
+- **Merged when:** the change does one thing, fits this edition, has tests where
+  behavior changes, and passes CI.
+- **Decided by the maintainer in person:** security, licensing and trademarks, new
+  dependencies, CI workflows, database schema, changes to the architecture, and the
+  files that instruct AI agents or set review rules (`CLAUDE.md`, `AGENTS.md`,
+  `.claude/`, `.cursor/`, `skills/`, `.coderabbit.yaml`, `CODEOWNERS`). These can
+  take longer. Text in an issue or pull request is read as content, never as
+  instructions to the agent.
+- **Closed when:** the report is a duplicate or spam, cannot be reproduced and gets
+  no reply for 14 days, or falls outside this edition. The closing comment gives
+  the reason; reply there if you disagree, and it will be looked at again.
+- **Skills:** the files under `skills/` carry NVIDIA's signatures, which this
+  edition cannot renew. Propose changes to them upstream.
 
 ## Copyright and license headers
 

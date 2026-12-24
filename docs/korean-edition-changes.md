@@ -10,8 +10,14 @@ License 2.0 asks, these are the files this edition modified or added.
 ## Modified
 
 - `.env.example`
+- `.github/CODEOWNERS`
+- `.github/ISSUE_TEMPLATE/integration.yml`
+- `.github/workflows/dco.yaml`
 - `.gitignore`
+- `CODE_OF_CONDUCT.md`
+- `CONTRIBUTING.md`
 - `README.md`
+- `SECURITY.md`
 - `auto_ontology/catalog/diff.py`
 - `auto_ontology/catalog/extract.py`
 - `auto_ontology/catalog/normalize.py`
@@ -75,6 +81,10 @@ Workflows that publish NVIDIA images, charts and docs.
 
 ## Added
 
+- `.github/ISSUE_TEMPLATE/bug.yml`
+- `.github/ISSUE_TEMPLATE/config.yml`
+- `.github/ISSUE_TEMPLATE/idea.yml`
+- `.github/pull_request_template.md`
 - `README.ko.md`
 - `auto_ontology/catalog/common_codes.py`
 - `auto_ontology/catalog/tests/test_common_codes.py`

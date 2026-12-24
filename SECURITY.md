@@ -1,30 +1,23 @@
 <!--
-SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES.
-All rights reserved.
 SPDX-License-Identifier: Apache-2.0
 -->
 
-## Security
+# Security
 
-NVIDIA is dedicated to the security and trust of our software products and services, including all source code repositories managed through our organization.
+이 레포는 NVIDIA Auto Ontology의 비공식 한국어판입니다. 보안 문제는 공개 이슈나 PR로 올리지 말고
+[비공개 신고 양식](https://github.com/yulmucoffee/auto-ontology/security/advisories/new)으로 알려 주세요.
+버전(커밋), 문제의 종류, 재현 방법, 예상되는 피해를 적어 주시면 됩니다. 한국어와 영어 모두 됩니다.
 
-If you need to report a security issue, please use the appropriate contact points outlined below. **Please do not report security vulnerabilities through GitHub.** If a potential security issue is inadvertently reported via a public issue or pull request, NVIDIA maintainers may limit public discussion and redirect the reporter to the appropriate private disclosure channels.
+This is an unofficial Korean edition of NVIDIA Auto Ontology. Please do not report
+security vulnerabilities in public issues or pull requests. Use the
+[private report form](https://github.com/yulmucoffee/auto-ontology/security/advisories/new)
+and include the version (commit), the type of vulnerability, steps to reproduce it,
+and its impact. Only the latest `main` receives fixes, and there is no bug bounty.
 
-## Reporting Potential Security Vulnerability in an NVIDIA Product
+## Vulnerabilities in the original
 
-To report a potential security vulnerability in any NVIDIA product:
-- Web: [Security Vulnerability Submission Form](https://www.nvidia.com/object/submit-security-vulnerability.html)
-- E-Mail: psirt@nvidia.com
-    - We encourage you to use the following PGP key for secure email communication: [NVIDIA public PGP Key for communication](https://www.nvidia.com/en-us/security/pgp-key)
-    - Please include the following information:
-   	 - Product/Driver name and version/branch that contains the vulnerability
-     - Type of vulnerability (code execution, denial of service, buffer overflow, etc.)
-   	 - Instructions to reproduce the vulnerability
-   	 - Proof-of-concept or exploit code
-   	 - Potential impact of the vulnerability, including how an attacker could exploit the vulnerability
-
-While NVIDIA currently does not have a bug bounty program, we do offer acknowledgement when an externally reported security issue is addressed under our coordinated vulnerability disclosure policy. Please visit our [Product Security Incident Response Team (PSIRT)](https://www.nvidia.com/en-us/security/psirt-policies/) policies page for more information.
-
-## NVIDIA Product Security
-
-For all security-related concerns, please visit NVIDIA's Product Security portal at https://www.nvidia.com/en-us/security
+If the problem also exists in
+[NVIDIA/auto-ontology](https://github.com/NVIDIA/auto-ontology), report it to NVIDIA
+as well, through its
+[vulnerability submission form](https://www.nvidia.com/object/submit-security-vulnerability.html)
+or psirt@nvidia.com. NVIDIA does not maintain or support this edition.

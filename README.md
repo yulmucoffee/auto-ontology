@@ -9,8 +9,10 @@ SPDX-License-Identifier: Apache-2.0
 [NVIDIA Auto Ontology](https://github.com/NVIDIA/auto-ontology)를 한국어 데이터베이스와 한국어 질문에 맞게 고친 비공식 파생판입니다.
 화면, 용어, 답변이 한국어로 나옵니다. NVIDIA가 만들거나 보증하지 않습니다.
 설치 방법, 달라진 점, 원본 업데이트 받는 방법은 **[README.ko.md](./README.ko.md)** 에 있습니다.
+이슈와 PR을 환영합니다. [이슈 올리기](https://github.com/yulmucoffee/auto-ontology/issues/new/choose) · [기여 방법](./CONTRIBUTING.md)
 
 This is an unofficial Korean edition of NVIDIA Auto Ontology, not affiliated with or endorsed by NVIDIA.
+Issues and pull requests are welcome here, in Korean or English: [open an issue](https://github.com/yulmucoffee/auto-ontology/issues/new/choose) or read the [contributing guide](./CONTRIBUTING.md).
 The upstream README follows. The leaderboard results in it are NVIDIA's, for the original.
 
 ---
@@ -496,14 +498,16 @@ The [Agent Knowledge Foundation examples](https://github.com/NVIDIA/agent-knowle
 
 ## Contributing
 
-We welcome contributions: bug fixes, connectors, documentation, and examples.
-Please read the
-[Contributing Guidelines](https://github.com/NVIDIA/auto-ontology/blob/main/CONTRIBUTING.md)
-before submitting pull requests.
+We welcome contributions to this Korean edition: bug fixes, translations,
+connectors, documentation, and examples, in Korean or English.
+Please read the [Contributing Guidelines](./CONTRIBUTING.md) before submitting
+pull requests.
 
-To integrate an agent platform, application, or storage provider with
-Auto Ontology,
-[open an integration request](https://github.com/NVIDIA/auto-ontology/issues/new?template=integration.yml).
+To report a bug, suggest something, ask a question, or request an integration,
+[open an issue](https://github.com/yulmucoffee/auto-ontology/issues/new/choose).
+Issues and pull requests are reviewed, merged, and closed by the maintainer's AI
+agent (Claude) on the maintainer's behalf, except for the changes the maintainer
+decides in person, which the guidelines list.
 
 ## Reference
 

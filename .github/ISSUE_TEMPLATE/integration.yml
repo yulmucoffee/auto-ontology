@@ -12,7 +12,7 @@ body:
       value: |
         Tell us what you want to connect. Do not include credentials, internal
         hostnames, or customer data. Report security issues through
-        [SECURITY.md](https://github.com/NVIDIA/auto-ontology/blob/main/SECURITY.md).
+        [SECURITY.md](https://github.com/yulmucoffee/auto-ontology/blob/main/SECURITY.md).
   - type: input
     id: organization
     attributes:

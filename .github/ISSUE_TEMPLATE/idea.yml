@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: 제안·질문 / Idea or question
+description: 기능 제안이나 사용 중 궁금한 점. A suggestion, or a question about using it.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이슈는 누구나 볼 수 있습니다. 실제 회사 데이터, 개인정보, 비밀번호, API 키는 지우고 올려 주세요.
+        보안 문제는 [비공개 양식](https://github.com/yulmucoffee/auto-ontology/security/advisories/new)으로 알려 주세요.
+
+        Issues are public. Remove credentials, personal data and company data. Korean or English is fine.
+  - type: textarea
+    id: body
+    attributes:
+      label: 내용 / Details
+      description: 제안이라면 어떤 상황에서 필요한지 함께 적어 주세요. For a suggestion, say when you would need it.
+    validations:
+      required: true
