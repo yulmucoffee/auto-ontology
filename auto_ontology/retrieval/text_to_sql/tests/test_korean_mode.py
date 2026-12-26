@@ -260,7 +260,9 @@ def test_numbers_touching_hangul_that_are_not_measures(korean: None) -> None:
     assert contradicted_numbers("총17,999건은 전체의 45%입니다.", rows) == []
 
 
-@pytest.mark.parametrize("word", ["결제", "실제", "어제", "이제", "문제", "공제"])
+@pytest.mark.parametrize(
+    "word", ["결제", "실제", "어제", "이제", "문제", "공제", "과제", "규제"]
+)
 def test_a_word_ending_in_je_does_not_hide_the_number_after_it(
     monkeypatch: pytest.MonkeyPatch, word: str
 ) -> None:

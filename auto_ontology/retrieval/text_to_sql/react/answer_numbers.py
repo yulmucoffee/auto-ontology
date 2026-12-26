@@ -106,7 +106,7 @@ _KOREAN_UNCHECKED = re.compile(
     r"\d{2,4}\s?년|(?<!\d)\d{1,2}\s?(?:월|일|분기|시)(?!간)|"
     r"지난\s?\d[\d,]*\s?일|(?<!\d)\d[\d,]*\s?일\)?\s?(?:동안|기준)|"
     r"제\s?\d+\s?(?:공장|조|호|차(?![례량]))|"
-    r"(?:상위|하위|최근|처음|(?<![결실어이문공면해삭])제)\s?\d[\d,]*"
+    r"(?:상위|하위|최근|처음|(?<![결실어이문공면해삭과규경통])제)\s?\d[\d,]*"
 )
 # Particles and counters follow a number without a space ("587건은"), and
 # _NUMBER takes a digit touching a letter for part of an identifier.
