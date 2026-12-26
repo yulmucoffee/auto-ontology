@@ -260,6 +260,69 @@ def test_numbers_touching_hangul_that_are_not_measures(korean: None) -> None:
     assert contradicted_numbers("총17,999건은 전체의 45%입니다.", rows) == []
 
 
+@pytest.mark.parametrize("word", ["결제", "실제", "어제", "이제", "문제", "공제"])
+def test_a_word_ending_in_je_does_not_hide_the_number_after_it(
+    monkeypatch: pytest.MonkeyPatch, word: str
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    assert contradicted_numbers(f"{word} 587건입니다.", [{"건수": 17999}]) == ["587"]
+
+
+def test_ordinals_dates_and_month_lists_stay_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    rows = [{"건수": 17999}]
+    for answer in ("제20공장입니다.", "(제 20조)", "2024.12월 기준", "1,2월 합계"):
+        assert contradicted_numbers(answer, rows) == [], answer
+
+
+def test_an_ordinal_after_a_name_stays_unchecked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    rows = [{"공장": "천안제20공장", "매출": 500_000_000}]
+    for answer in (
+        "천안제20공장이 5억 원으로 가장 많습니다.",
+        "김해제20공장이 5억 원으로 가장 많습니다.",
+        "인천제2터미널이 5억 원으로 가장 많습니다.",
+        "어제 20공장이 5억 원으로 가장 많습니다.",
+    ):
+        assert contradicted_numbers(answer, rows) == [], answer
+    assert contradicted_numbers("결제 587차례입니다.", rows) == ["587"]
+
+
+def test_the_period_asked_about_is_not_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    for period in ("지난 365일 동안", "지난 365일", "365일 동안", "1년(365일) 기준"):
+        found = contradicted_numbers(
+            f"{period} 주문은 17,999건입니다.",
+            [{"건수": 17999}],
+            "지난 1년 주문은 몇 건이야?",
+            "SELECT count(*) FROM o WHERE d >= current_date - INTERVAL '1 year'",
+            "최근 1년(365일) 기준으로 집계합니다.",
+        )
+        assert found == [], period
+
+
+def test_a_long_day_count_is_read_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It was cut to "1,8", which no row holds, so a right answer was rewritten."""
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    assert contradicted_numbers("총 1,845일입니다.", [{"일수": 1845}]) == []
+    assert contradicted_numbers("총 1,845일입니다.", [{"일수": 33}]) == ["1,845"]
+
+
+def test_amounts_in_thousand_won_are_not_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUTO_ONTOLOGY_LANGUAGE", "ko")
+    rows = [{"매출": 5_000_000}]
+    assert contradicted_numbers("매출은 5,000천원입니다.", rows) == []
+    assert contradicted_numbers("매출은 5,000천 원입니다.", rows) == []
+
+
 def test_fallback_answers(english: None, monkeypatch: pytest.MonkeyPatch) -> None:
     rows = [{"고객": "가"}, {"고객": "나"}]
     assert deterministic_answer([]) == "The executed query returned no matching rows."

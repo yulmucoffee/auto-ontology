@@ -90,13 +90,23 @@ _DAY_OF_MONTH = re.compile(
 # Quoted SQL and identifiers: fenced blocks and inline code spans.
 _CODE = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
 # "1억 2,345만 원" and "1.2억": amounts counted in 만/억/조, which _NUMBER would
-# read in pieces ("1.2") and hold against the rows. They are not checked.
+# read in pieces ("1.2") and hold against the rows. They are not checked, and
+# neither is "5,000천원", which _NUMBER would read as 5,000.
 _KOREAN_AMOUNT = re.compile(
-    r"-?\d[\d,]*(?:\.\d+)?\s?[천백십]?[만억조](?:\s?\d[\d,]*(?:\.\d+)?\s?[천백십]?[만억]?)*"
+    r"-?\d[\d,]*(?:\.\d+)?\s?"
+    r"(?:천\s?원|[천백십]?[만억조](?:\s?\d[\d,]*(?:\.\d+)?\s?[천백십]?[만억]?)*)"
 )
 # "2026년 12월 23일" is a date and "상위 20개" a "top N"; neither is a measure.
+# "1,845일" is a measure, so a date part starts at its first digit, but the
+# period asked about ("지난 365일", "365일 동안") is not. The ordinal 제 also
+# follows a name ("천안제20공장"), so the words that end with it, such as 결제,
+# 실제 and 어제, are told apart by the syllable before it, unless a counter that
+# takes an ordinal comes after the number.
 _KOREAN_UNCHECKED = re.compile(
-    r"\d{2,4}\s?년|\d{1,2}\s?(?:월|일|분기|시)(?!간)|(?:상위|하위|최근|처음|제)\s?\d[\d,]*"
+    r"\d{2,4}\s?년|(?<!\d)\d{1,2}\s?(?:월|일|분기|시)(?!간)|"
+    r"지난\s?\d[\d,]*\s?일|(?<!\d)\d[\d,]*\s?일\)?\s?(?:동안|기준)|"
+    r"제\s?\d+\s?(?:공장|조|호|차(?![례량]))|"
+    r"(?:상위|하위|최근|처음|(?<![결실어이문공면해삭])제)\s?\d[\d,]*"
 )
 # Particles and counters follow a number without a space ("587건은"), and
 # _NUMBER takes a digit touching a letter for part of an identifier.
