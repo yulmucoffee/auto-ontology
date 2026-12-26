@@ -69,7 +69,7 @@ function oneDecimal(value: number): string {
 }
 
 /** 11463 -> "11.5K", 1_200_000 -> "1.2M", 2e9 -> "2B"; < 1000 falls back to a plain number. */
-export function compactNumber(value: number): string {
+export function compactNumber(value: number, maxFractionDigits = 1): string {
 	if (!Number.isFinite(value)) return '–';
 	if (!UPSTREAM_COMPACT) {
 		// The locale's own units: ko-KR gives "3.5만", "1.2억". Below 10,000 the
@@ -77,7 +77,7 @@ export function compactNumber(value: number): string {
 		if (Math.abs(value) < 1e4) return localeNumber(value);
 		return value.toLocaleString(NUMBER_LOCALE, {
 			notation: 'compact',
-			maximumFractionDigits: 1,
+			maximumFractionDigits: maxFractionDigits,
 		});
 	}
 	const abs = Math.abs(value);
@@ -89,7 +89,11 @@ export function compactNumber(value: number): string {
 }
 
 /** Format a value for an axis tick / label, per the spec's `y.format` (compact for space). */
-export function formatValue(value: number, format: ValueFormat = 'number'): string {
+export function formatValue(
+	value: number,
+	format: ValueFormat = 'number',
+	maxFractionDigits = 1,
+): string {
 	if (!Number.isFinite(value)) return '–';
 	switch (format) {
 		case 'percent': {
@@ -97,14 +101,14 @@ export function formatValue(value: number, format: ValueFormat = 'number'): stri
 			return `${Number.isInteger(pct) ? pct.toFixed(0) : pct.toFixed(1)}%`;
 		}
 		case 'compact':
-			return compactNumber(value);
+			return compactNumber(value, maxFractionDigits);
 		case 'currency':
 			if (UPSTREAM_CURRENCY) return `$${compactNumber(value)}`;
 			return value.toLocaleString(NUMBER_LOCALE, {
 				style: 'currency',
 				currency: CURRENCY,
 				...(Math.abs(value) >= 1e4 ? { notation: 'compact' as const } : {}),
-				maximumFractionDigits: 1,
+				maximumFractionDigits: maxFractionDigits,
 			});
 		default:
 			return localeNumber(value);
@@ -115,10 +119,13 @@ export function formatValue(value: number, format: ValueFormat = 'number'): stri
  * Format a value for an axis tick. Large plain numbers are compacted so they fit
  * the axis gutter ("2,000,000,000" -> "2B"); every other format defers to
  * {@link formatValue} (currency already compacts, percent stays short).
+ *
+ * Two decimals in a locale's own units, because an axis is cut into quarters:
+ * 12,500 is "1.25만", and "1.3만" would be wrong. Bar values keep one, for space.
  */
 export function formatTick(value: number, format: ValueFormat = 'number'): string {
-	if (format === 'number' && Math.abs(value) >= 10000) return compactNumber(value);
-	return formatValue(value, format);
+	if (format === 'number' && Math.abs(value) >= 10000) return compactNumber(value, 2);
+	return formatValue(value, format, 2);
 }
 
 /** Format the exact value (never abbreviated) for hover tooltips, in the best human-readable form. */
