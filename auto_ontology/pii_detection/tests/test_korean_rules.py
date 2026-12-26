@@ -130,6 +130,7 @@ def test_a_thing_has_a_name_an_address_and_a_phone(
         ("tb_store", "tel_no", "점주 연락처", "phone_number"),
         ("tb_store", "addr", "점주 자택주소", "postal_address"),
         ("t_shop", "tel", "점주 휴대폰", "phone_number"),
+        ("tb_store", "addr", "주소(점주 자택)", "postal_address"),
         ("매장", "담당자_연락처", None, "phone_number"),
         ("매장", "사장_연락처", "연락처", "phone_number"),
         ("tb_store", "owner_tel", "전화번호", "phone_number"),

@@ -168,6 +168,17 @@ def _label(text: str | None) -> str:
     return re.sub(r"[\W_]+", "", head.casefold())
 
 
+def _is_about_the_thing(description: str | None) -> bool:
+    """Whether a comment is empty or gives the field to the thing itself.
+
+    Parenthesised notes count here, unlike in :func:`_label`: ``주소(점주 자택)``
+    names an owner.
+    """
+    head = nfc(description or "").split(_COMMENT_SUFFIX, 1)[0]
+    label = re.sub(r"[\W_]+", "", head.casefold())
+    return not label or _THING_COMMENT.fullmatch(label) is not None
+
+
 def _decision(status: PiiStatus, category: str | None, why: str) -> PiiDecision:
     confidence = 0.97 if status is PiiStatus.PII else 0.95
     return PiiDecision(status, category, confidence, why, "rules")
@@ -201,7 +212,7 @@ def evaluate_korean_rules(
             _SHARED_FIELD.fullmatch(compact_column_name)
             or _SHARED_FIELD_ABBR.fullmatch(column_name)
         )
-        and (not comment or _THING_COMMENT.fullmatch(comment))
+        and _is_about_the_thing(description)
     ):
         return None
 
