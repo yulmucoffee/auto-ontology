@@ -222,7 +222,7 @@ def evaluate_rules(column: ColumnInput) -> PiiDecision | None:
 
     if is_korean():
         korean = evaluate_korean_rules(
-            column_name, compact_column_name, column.description
+            column_name, compact_column_name, column.description, table_name
         )
         if korean is not None:
             return korean

@@ -15,6 +15,9 @@ Two sources are tried, in this order of trust:
    (``HP_NO`` commented ``휴대폰번호``).
 
 A column that matches nothing returns ``None`` and goes to the LLM, as before.
+So does a field that names no owner, such as ``이름``, ``주소`` or ``TEL_NO``, in a
+table of things: ``상품.이름`` and ``매장.주소`` are not about a person. A comment
+that says anything else (``점주 연락처``) leaves the field to the rules.
 """
 
 from __future__ import annotations
@@ -130,6 +133,26 @@ _NOT_PII_ABBR = re.compile(
     r"vndr nm|vendor nm|com nm|comp nm)$"
 )
 
+# Tables of things. The whole name must match: 매장직원 and 상품후기 hold people.
+_THING_TABLE = re.compile(
+    r"^(?:tb |tbl |t )?"
+    r"(?:상품|품목|제품|매장|지점|점포|창고|물류센터|브랜드|"
+    r"item|prod|prdt|product|goods|store|shop|brnch|branch|wh|whs|warehouse|brand)"
+    r"(?: ?(?:마스터|정보|기본|m|mst|mstr|master|info))?$"
+)
+# Fields a thing has as well as a person, written without an owner.
+_SHARED_FIELD = re.compile(
+    r"^(?:이름|전화(?:번호)?|연락처|주소|상세주소|도로명주소|지번주소)$"
+)
+# A comment that gives the field to the thing itself: 주소, 매장 주소.
+_THING_COMMENT = re.compile(
+    r"^(?:상품|품목|제품|매장|지점|점포|창고|물류센터|브랜드)?"
+    r"(?:이름|전화(?:번호)?|연락처|주소|상세주소|도로명주소|지번주소)$"
+)
+_SHARED_FIELD_ABBR = re.compile(
+    r"^(?:tel(?: no| num)?|telno|phone no|ph no|addr(?: dtl| detail| 1| 2)?|road addr)$"
+)
+
 _COMMENT_SUFFIX = " — "
 
 
@@ -145,17 +168,31 @@ def _label(text: str | None) -> str:
     return re.sub(r"[\W_]+", "", head.casefold())
 
 
+def _is_about_the_thing(description: str | None) -> bool:
+    """Whether a comment is empty or gives the field to the thing itself.
+
+    Parenthesised notes count here, unlike in :func:`_label`: ``주소(점주 자택)``
+    names an owner.
+    """
+    head = nfc(description or "").split(_COMMENT_SUFFIX, 1)[0]
+    label = re.sub(r"[\W_]+", "", head.casefold())
+    return not label or _THING_COMMENT.fullmatch(label) is not None
+
+
 def _decision(status: PiiStatus, category: str | None, why: str) -> PiiDecision:
     confidence = 0.97 if status is PiiStatus.PII else 0.95
     return PiiDecision(status, category, confidence, why, "rules")
 
 
 def evaluate_korean_rules(
-    column_name: str, compact_column_name: str, description: str | None
+    column_name: str,
+    compact_column_name: str,
+    description: str | None,
+    table_name: str = "",
 ) -> PiiDecision | None:
     """Korean-mode decision for one column, or ``None`` to fall through.
 
-    *column_name* and *compact_column_name* are the normalized forms
+    *column_name*, *compact_column_name* and *table_name* are the normalized forms
     :func:`auto_ontology.pii_detection.rules.evaluate_rules` already computed.
     """
     comment = _label(description)
@@ -168,6 +205,16 @@ def evaluate_korean_rules(
         return _decision(
             PiiStatus.NOT_PII, None, "Korean business field, not about a person."
         )
+
+    if (
+        _THING_TABLE.fullmatch(table_name)
+        and (
+            _SHARED_FIELD.fullmatch(compact_column_name)
+            or _SHARED_FIELD_ABBR.fullmatch(column_name)
+        )
+        and _is_about_the_thing(description)
+    ):
+        return None
 
     for rule in _DIRECT_RULES:
         if rule.korean.fullmatch(compact_column_name):
